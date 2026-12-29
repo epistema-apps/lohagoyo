@@ -25,6 +25,7 @@ const REMETENTE = 'hola@lohagoyo.cl';
 const db = () => getFirestore();
 
 async function publicar(motivo) {
+  if (process.env.FUNCTIONS_EMULATOR === 'true') return logger.info('[emulador] publicação não solicitada', motivo);
   const r = await fetch(`https://api.github.com/repos/${REPO}/dispatches`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${GITHUB_TOKEN.value()}`, Accept: 'application/vnd.github+json', 'User-Agent': 'lohagoyo-publicar' },
@@ -38,6 +39,7 @@ async function publicar(motivo) {
 async function email(para, assunto, msg) {
   if (!para) return logger.warn('sem destinatário para', assunto);
   const { html, text } = montarEmail(msg);
+  if (process.env.FUNCTIONS_EMULATOR === 'true') return logger.info('[emulador] e-mail não enviado', { para, assunto, text });
   const t = nodemailer.createTransport({ host: 'ip-45-79-0-64.cloudezapp.io', port: 465, secure: true, auth: { user: REMETENTE, pass: SMTP_SENHA.value() } });
   await t.sendMail({ from: `LoHagoYo <${REMETENTE}>`, to: para, subject: assunto, html, text });
   logger.info('e-mail enviado', assunto);
@@ -87,18 +89,41 @@ const semCampos = (o, ign) => Object.fromEntries(Object.entries(o ?? {}).filter(
 const IGN_SERV = new Set(['atualizadoEm', 'criadoEm']);
 const chaveServicos = (lista) => estavel([...(lista ?? [])].map((x) => semCampos(x, IGN_SERV)).sort((a, b) => String(a.id).localeCompare(String(b.id))));
 
-export const aoMudarPerfil = onDocumentWritten({ document: 'perfis/{uid}' }, async (ev) => {
+/** Avisa a administração de que há uma página esperando verificação (no máximo 1 aviso por perfil a cada hora). */
+async function avisarPendente(uid, perfil, jaNoAr) {
+  const ref = db().doc(`avisosCadastro/${uid}`); // sem regra no Firestore: só o servidor acessa
+  const ultimo = (await ref.get()).get('em') ?? '';
+  if (ultimo > new Date(Date.now() - 36e5).toISOString()) return;
+  const nome = String(perfil.marca || perfil.nomePublico || 'Sin nombre').replace(/[*\r\n]/g, ' ').trim();
+  const oficio = String(perfil.oficio || 'sin oficio').replace(/[*\r\n]/g, ' ').trim();
+  await email(REMETENTE, jaNoAr ? `Cambios por verificar: ${nome}` : `Nuevo registro por verificar: ${nome}`, {
+    titulo: jaNoAr ? 'Cambios por verificar' : 'Nuevo registro por verificar',
+    texto: [
+      `**${nome}** · ${oficio}`,
+      jaNoAr
+        ? 'Hizo cambios en su página. El sitio sigue mostrando la versión anterior hasta que se aprueben.'
+        : 'Envió su página y espera verificación para publicarse.',
+    ],
+    botao: { texto: 'Abrir administración', url: `${SITE}/panel/admin/` },
+  });
+  await ref.set({ em: new Date().toISOString() });
+}
+
+export const aoMudarPerfil = onDocumentWritten({ document: 'perfis/{uid}', secrets: [SMTP_SENHA] }, async (ev) => {
   const depois = ev.data?.after?.data();
+  const ficouPendente = depois?.status === 'pendiente' && ev.data?.before?.data()?.status !== 'pendiente';
   if (!depois || !['pendiente', 'aprobado'].includes(depois.status)) return;
   const uid = ev.params.uid;
   const pubRef = db().doc(`publicados/${uid}`);
   const pub = await pubRef.get();
-  if (!pub.exists || pub.get('suspenso')) return;
+  if (!pub.exists) { if (ficouPendente) await avisarPendente(uid, depois, false); return; } // cadastro novo
+  if (pub.get('suspenso')) return;
+  const aguarda = async () => { if (ficouPendente) await avisarPendente(uid, depois, true); };
   const noAr = pub.get('perfil') ?? {};
-  if (estavel(semCampos(depois, IGNORAR)) !== estavel(semCampos(noAr, IGNORAR))) return; // mudou conteúdo
+  if (estavel(semCampos(depois, IGNORAR)) !== estavel(semCampos(noAr, IGNORAR))) return aguarda(); // mudou conteúdo
   const sv = await db().collection('servicos').where('perfilId', '==', uid).get();
   const atuais = sv.docs.map((d) => ({ ...d.data(), id: d.id })).filter((x) => x.ativo !== false);
-  if (chaveServicos(atuais) !== chaveServicos(pub.get('servicos'))) return; // mudou serviços
+  if (chaveServicos(atuais) !== chaveServicos(pub.get('servicos'))) return aguarda(); // mudou serviços
 
   const mudouAparencia = APARENCIA.some((k) => estavel(depois[k] ?? null) !== estavel(noAr[k] ?? null));
   const t = new Date().toISOString();

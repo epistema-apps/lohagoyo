@@ -114,3 +114,7 @@ Fundo **coletivo e discreto** (financiar cartões/kits). **Nenhum perfil mostra 
 
 ## 2026-11-18 — Mudança só de aparência publica na hora
 - Se o profissional muda apenas o modelo da página (`layout`) e/ou a tarjeta (`cartao`) de uma página já publicada, a função `aoMudarPerfil` atualiza `publicados` e volta o status para `aprobado`, sem verificação. Qualquer outra diferença (textos, fotos, contatos, serviços) continua esperando aprovação.
+
+## 2026-12-29 — Aviso de cadastro por verificar
+- Quando um perfil passa a `pendiente`, `aoMudarPerfil` manda e-mail para hola@lohagoyo.cl: "Nuevo registro" (ainda não publicado) ou "Cambios por verificar" (já no ar). Troca só de aparência não avisa. No máximo 1 aviso por perfil por hora (`avisosCadastro`, só o servidor acessa). Rascunhos não avisam.
+- No emulador, as funções não enviam e-mail nem pedem publicação (só registram no log).
